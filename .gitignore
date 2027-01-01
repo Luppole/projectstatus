@@ -1,0 +1,9 @@
+__pycache__/
+*.egg-info/
+dist/
+.pytest_cache/
+.ruff_cache/
+.venv/
+.vscode/
+.projectstatus/
+.loc_history/

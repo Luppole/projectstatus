@@ -1,96 +1,61 @@
+import csv
+import json
+
 import pytest
-import subprocess
-import os
-from pathlib import Path
 
-def test_cli_help():
-    """Test CLI help command."""
-    result = subprocess.run(['python', 'main.py', '--help'], 
-                          capture_output=True, text=True)
-    assert result.returncode == 0
-    assert 'usage:' in result.stdout.lower()
-    assert '--help' in result.stdout
+from projectstatus import cli
 
-def test_cli_version():
-    """Test CLI version command."""
-    result = subprocess.run(['python', 'main.py', '--version'], 
-                          capture_output=True, text=True)
-    assert result.returncode == 0
-    assert 'version' in result.stdout.lower()
 
-def test_cli_scan_directory(test_dir):
-    """Test CLI scan command with directory."""
-    result = subprocess.run(['python', 'main.py', 'scan', str(test_dir)], 
-                          capture_output=True, text=True)
-    assert result.returncode == 0
-    assert 'Python' in result.stdout
-    assert 'JavaScript' in result.stdout
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "app.py").write_text(
+        'import util\n\n\ndef run(a):\n    "Runs."\n    if a:\n        return util.go()\n')
+    (tmp_path / "util.py").write_text("def go():\n    return '[bold]'\n")
+    return tmp_path
 
-def test_cli_scan_nonexistent_directory():
-    """Test CLI scan command with nonexistent directory."""
-    result = subprocess.run(['python', 'main.py', 'scan', 'nonexistent'], 
-                          capture_output=True, text=True)
-    assert result.returncode != 0
-    assert 'error' in result.stderr.lower()
 
-def test_cli_scan_with_exclusions(test_dir):
-    """Test CLI scan command with exclusions."""
-    result = subprocess.run([
-        'python', 'main.py', 'scan', 
-        '--exclude', '__pycache__', 
-        '--exclude', 'node_modules',
-        str(test_dir)
-    ], capture_output=True, text=True)
-    assert result.returncode == 0
-    assert '__pycache__' not in result.stdout
+@pytest.mark.parametrize("command", [
+    c for c in cli.COMMANDS if c not in ("search", "report")])
+def test_every_command_runs(project, command):
+    assert cli.main([command, "--path", str(project)]) == 0
 
-def test_cli_scan_with_extensions(test_dir):
-    """Test CLI scan command with specific extensions."""
-    result = subprocess.run([
-        'python', 'main.py', 'scan',
-        '--extensions', '.py',
-        str(test_dir)
-    ], capture_output=True, text=True)
-    assert result.returncode == 0
-    assert 'Python' in result.stdout
-    assert 'JavaScript' not in result.stdout
 
-def test_cli_scan_with_output_file(test_dir, tmp_path):
-    """Test CLI scan command with output file."""
-    output_file = tmp_path / 'output.json'
-    result = subprocess.run([
-        'python', 'main.py', 'scan',
-        '--output', str(output_file),
-        str(test_dir)
-    ], capture_output=True, text=True)
-    assert result.returncode == 0
-    assert output_file.exists()
-    assert output_file.stat().st_size > 0
+def test_the_overview_is_the_default(project, capsys):
+    assert cli.main(["--path", str(project)]) == 0
+    assert "6 lines of code" in capsys.readouterr().out
 
-def test_cli_scan_with_invalid_options(test_dir):
-    """Test CLI scan command with invalid options."""
-    result = subprocess.run([
-        'python', 'main.py', 'scan',
-        '--invalid-option',
-        str(test_dir)
-    ], capture_output=True, text=True)
-    assert result.returncode != 0
-    assert 'error' in result.stderr.lower()
 
-def test_cli_scan_with_empty_directory(tmp_path):
-    """Test CLI scan command with empty directory."""
-    result = subprocess.run(['python', 'main.py', 'scan', str(tmp_path)], 
-                          capture_output=True, text=True)
-    assert result.returncode == 0
-    assert 'No files found' in result.stdout
+def test_search_prints_code_as_it_is(project, capsys):
+    assert cli.main(["search", r"\[bold", "--path", str(project)]) == 0
+    assert "return '[bold]'" in capsys.readouterr().out
+    assert cli.main(["search", "(", "--path", str(project)]) == 2
 
-def test_cli_scan_with_symlinks(test_dir, tmp_path):
-    """Test CLI scan command with symlinks."""
-    # Create a symlink to the test directory
-    symlink_path = tmp_path / 'symlink'
-    os.symlink(test_dir, symlink_path)
-    
-    result = subprocess.run(['python', 'main.py', 'scan', str(symlink_path)], 
-                          capture_output=True, text=True)
-    assert result.returncode == 0
-    assert 'Python' in result.stdout
+
+@pytest.mark.parametrize("ending", ["html", "md", "json", "csv", "svg"])
+def test_reports(project, tmp_path, ending):
+    out = tmp_path / f"out.{ending}"
+    assert cli.main(["report", "--path", str(project), "-o", str(out)]) == 0
+    text = out.read_text("utf-8")
+    if ending == "json":
+        assert json.loads(text)["files"] == 2
+    elif ending == "csv":
+        assert [r[0] for r in csv.reader(text.splitlines())] == ["File", "app.py", "util.py"]
+    elif ending == "svg":
+        assert ">6<" in text
+    else:
+        assert "app.py" in text
+
+
+def test_report_with_an_unknown_ending(project, tmp_path):
+    assert cli.main(["report", "--path", str(project), "-o", "out.doc"]) == 2
+
+
+def test_check_fails_when_code_is_too_complex(project):
+    assert cli.main(["check", "--path", str(project)]) == 0
+    assert cli.main(["check", "--path", str(project), "--max-complexity", "1"]) == 1
+
+
+def test_menu(project, monkeypatch):
+    answers = iter(["1", "r", "q"])
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: next(answers))
+    assert cli.main(["menu", "--path", str(project)]) == 0

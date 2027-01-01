@@ -12,7 +12,7 @@ from rich.prompt import Prompt
 from rich.table import Table
 from rich.tree import Tree
 
-from . import __version__, git, history, imports, quality, report, secrets
+from . import __version__, git, history, imports, past, quality, report, secrets
 from .scan import scan
 
 COLORS = ["blue", "yellow", "green", "magenta", "cyan", "red", "white"]
@@ -24,7 +24,7 @@ def table(title, *columns):
     made = Table(title=title, title_justify="left", title_style="bold", box=box.SIMPLE_HEAD,
                  header_style="bright_black")
     for name in columns:
-        made.add_column(name.lstrip(">"), justify="right" if name[0] == ">" else "left",
+        made.add_column(name.lstrip(">"), justify="right" if name[:1] == ">" else "left",
                         overflow="fold")
     return made
 
@@ -250,6 +250,50 @@ def change(number):
     return f"[green]+{number:,}[/]" if number > 0 else f"[red]{number:,}[/]" if number else "0"
 
 
+def timeline(project, args):
+    """How the project grew, measured from its git history"""
+    points = past.timeline(project.root, max(2, args.points), args.exclude)
+    if not points:
+        console.print("This folder has no git history.")
+        return
+    most = max(p.code for _, p in points) or 1
+    show = table(None, "Date", ">Files", ">Code", ">Change", "")
+    last = None
+    for date, then in points:
+        show.add_row(date.date().isoformat(), f"{len(then.files):,}", f"{then.code:,}",
+                     "" if last is None else change(then.code - last),
+                     f"[blue]{'█' * round(then.code / most * 30)}[/]")
+        last = then.code
+    console.print(show)
+
+
+def compare(project, args):
+    """What this branch changed, compared with another branch, tag or commit"""
+    found = past.compare(past.split_from(project.root, args.ref), project, args.exclude)
+    if not (found["added"] or found["removed"] or found["changed"]):
+        console.print(f"The code is the same as in {escape(args.ref)}.")
+        return
+    console.print(f"\n[bold]{change(found['code'])} lines of code[/]  "
+                  f"files: {len(found['added'])} added, {len(found['changed'])} changed, "
+                  f"{len(found['removed'])} removed\n")
+    show = table("Files", "File", ">Before", ">Now", ">Change")
+    rows = [(f.path, 0, f.code) for f in found["added"]]
+    rows += [(f.path, f.code, 0) for f in found["removed"]]
+    rows += [(new.path, old.code, new.code) for old, new in found["changed"]]
+    for path, old, new in sorted(rows, key=lambda r: -abs(r[2] - r[1]))[:args.top]:
+        show.add_row(escape(path), f"{old:,}", f"{new:,}", change(new - old))
+    console.print(show)
+    if found["functions"]:
+        show = table("Python functions", "Function", "Where", ">Paths before", ">Now")
+        for f, old in found["functions"][:args.top]:
+            show.add_row(f.name, escape(f"{f.file}:{f.line}"), str(old) if old else "new",
+                         level(f.complexity, quality.LIMITS["complexity"]))
+        console.print(show)
+    for s in found["secrets"]:
+        console.print(f"[red]New secret:[/] {escape(s.file)}{f':{s.line}' if s.line else ''}  "
+                      f"{escape(s.kind)}")
+
+
 def write_report(project, args):
     """Write a report: .html, .md, .json, .csv, or an .svg badge"""
     path = Path(args.output)
@@ -262,13 +306,23 @@ def write_report(project, args):
     return 0
 
 
+def only_new(project, args, functions, leaks):
+    """Without what was already this bad at `args.since`."""
+    found = past.compare(past.split_from(project.root, args.since), project, args.exclude)
+    worse = [f for f, old in found["functions"] if f.complexity > old]
+    return [f for f in functions if f in worse], [s for s in leaks if s in found["secrets"]]
+
+
 def check(project, args):
     """Fail if the code is too complex or has secrets, for use in CI"""
     complex_ones = [f for f in quality.functions(project) if f.complexity > args.max_complexity]
+    leaks = [] if args.allow_secrets else secrets.find(project)
+    if args.since:
+        complex_ones, leaks = only_new(project, args, complex_ones, leaks)
     for f in complex_ones:
         console.print(f"[red]{escape(f.file)}:{f.line}[/]  {f.name} has {f.complexity} paths, "
                       f"the limit is {args.max_complexity}")
-    leaks = [] if args.allow_secrets else [s for s in secrets.find(project) if s.line]
+    leaks = [s for s in leaks if s.line]
     for s in leaks:
         console.print(f"[red]{escape(s.file)}:{s.line}[/]  {escape(s.kind)}")
     if complex_ones or leaks:
@@ -281,7 +335,7 @@ COMMANDS = {
     "overview": overview, "files": files, "tree": tree, "complexity": complexity,
     "issues": issues, "copies": copies, "docs": docs, "imports": dependencies,
     "secrets": find_secrets, "git": git_activity, "search": search, "snapshot": snapshot,
-    "history": growth, "report": write_report, "check": check,
+    "history": growth, "timeline": timeline, "compare": compare, "report": write_report, "check": check,
 }
 
 
@@ -305,9 +359,19 @@ def menu(project, args):
         words = [name]
         if name == "search":
             words.append(Prompt.ask("Pattern"))
+        elif name == "compare":
+            words.append(Prompt.ask("Branch, tag or commit", default="main"))
         elif name == "report":
             words += ["--output", Prompt.ask("File", default="report.html")]
-        COMMANDS[name](project, build_parser().parse_args(words))
+        try:
+            COMMANDS[name](project, build_parser().parse_args(words))
+        except past.UnknownCommit as error:
+            unknown(error)
+
+
+def unknown(error):
+    console.print(f"[red]Git does not know {escape(str(error))} here.[/]")
+    return 2
 
 
 def build_parser():
@@ -332,8 +396,14 @@ def build_parser():
                                 help="shortest block to report (default 8)")
     made["search"].add_argument("pattern")
     made["search"].add_argument("-i", "--ignore-case", action="store_true")
+    made["timeline"].add_argument("--points", type=int, default=12,
+                                  help="moments to measure (default 12)")
+    made["compare"].add_argument("ref", nargs="?", default="main",
+                                 help="branch, tag or commit (default main)")
     made["report"].add_argument("-o", "--output", default="report.html")
     made["check"].add_argument("--max-complexity", type=int, default=15)
+    made["check"].add_argument("--since", metavar="REF",
+                               help="only look at what got worse since this branch or commit")
     made["check"].add_argument("--allow-secrets", action="store_true")
     return parser
 
@@ -353,6 +423,8 @@ def main(argv=None):
         return 0
     try:
         result = (menu if args.command == "menu" else COMMANDS[args.command])(project, args)
+    except past.UnknownCommit as error:
+        return unknown(error)
     except (KeyboardInterrupt, EOFError):
         return 130
     if args.command == "overview":

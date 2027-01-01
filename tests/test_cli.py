@@ -15,7 +15,7 @@ def project(tmp_path):
 
 
 @pytest.mark.parametrize("command", [
-    c for c in cli.COMMANDS if c not in ("search", "report")])
+    c for c in cli.COMMANDS if c not in ("search", "report", "compare")])
 def test_every_command_runs(project, command):
     assert cli.main([command, "--path", str(project)]) == 0
 

@@ -80,13 +80,17 @@ def scan(root, exclude=()):
     root = Path(root).resolve()
     files = []
     for path in _paths(root):
-        if any(fnmatch(path, p) or any(fnmatch(part, p) for part in path.split("/"))
-               for p in exclude):
+        if excluded(path, exclude):
             continue
         file = read(root, path)
         if file:
             files.append(file)
     return Project(root, sorted(files, key=lambda f: f.path))
+
+
+def excluded(path, patterns):
+    return any(fnmatch(path, p) or any(fnmatch(part, p) for part in path.split("/"))
+               for p in patterns)
 
 
 def _paths(root):
@@ -117,9 +121,15 @@ def read(root, path):
         data = full.read_bytes()
     except OSError:
         return None
+    return parse(path, data)
+
+
+def parse(path, data):
+    """A SourceFile from the bytes of a file, or None when it isn't code."""
     if b"\0" in data[:8192]:
         return None
-    text = data.decode("utf-8", errors="replace")
+    # Git on Windows changes line endings, which would make every file look changed.
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
     language = detect(path, text.split("\n", 1)[0])
     if not language:
         return None

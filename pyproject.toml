@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "projectstatus"
+description = "Measure a code project: size, complexity, imports, copied code, secrets and git activity"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "Itamar Peretz Cohen" }]
+dependencies = ["rich>=13"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+projectstatus = "projectstatus.cli:main"
+
+[project.urls]
+Repository = "https://github.com/Luppole/projectstatus"
+
+[tool.hatch.version]
+path = "src/projectstatus/__init__.py"
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

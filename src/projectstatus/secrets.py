@@ -19,6 +19,7 @@ ASSIGNED = re.compile(
     r"""(?i)\b([\w-]*(?:password|passwd|secret|token|api_?key|private_?key)[\w-]*)["']?\s*[:=]\s*
         ["']([^"'\s]{12,})["']""", re.VERBOSE)
 PLACEHOLDER = re.compile(r"(?i)your|example|change|placeholder|xxx|\*\*\*|<|\$\{|dummy|test")
+WHOLE_FILE = "File that usually holds secrets"
 SECRET_FILES = re.compile(r"(^|/)(\.env(\.(?!example|sample|template)[\w.]+)?|id_(rsa|ed25519)|"
                           r"[^/]+\.(pem|pfx|p12|keystore|jks))$")
 
@@ -35,7 +36,7 @@ def find(project):
     found = []
     for path in _paths(project.root):
         if SECRET_FILES.search(path):
-            found.append(Secret(path, 0, "File that usually holds secrets", ""))
+            found.append(Secret(path, 0, WHOLE_FILE, ""))
         full = project.root / path
         try:
             if full.is_symlink() or full.stat().st_size > LARGEST_FILE:
@@ -43,12 +44,14 @@ def find(project):
             data = full.read_bytes()
         except OSError:
             continue
-        if b"\0" in data[:8192]:
-            continue
-        for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-            if len(line) < 2000:
-                found += [Secret(path, number, *hit) for hit in _in_line(line)]
+        if b"\0" not in data[:8192]:
+            found += in_text(path, data.decode("utf-8", "replace"))
     return found
+
+
+def in_text(path, text):
+    return [Secret(path, number, *hit) for number, line in enumerate(text.splitlines(), 1)
+            if len(line) < 2000 for hit in _in_line(line)]
 
 
 def _in_line(line):

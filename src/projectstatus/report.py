@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from html import escape
 
-from . import git, imports, quality
+from . import git, imports, past, quality
 
 COLORS = ["#2f6fed", "#e8833a", "#2a9d6f", "#c2417c", "#8a63d2", "#c9a227", "#3aa6b9", "#8d99ae"]
 
@@ -31,6 +31,8 @@ def gather(project):
         "public": sum(t for _, t in docs.values()),
         "circular_imports": imports.circles(links),
         "git": git.activity(project.root),
+        "growth": [{"date": date.date().isoformat(), "files": len(p.files), "code": p.code}
+                   for date, p in past.timeline(project.root, 40)],
     }
 
 
@@ -113,7 +115,7 @@ def to_html(project):
         f'{t["code"] / total:.0%}</span></li>' for (n, t), c in shown)
     facts = "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in _facts(data))
     return PAGE.format(name=escape(data["name"]), date=data["date"].replace("T", " "), facts=facts,
-                       strip=strip, legend=legend,
+                       strip=strip, legend=legend, growth=_growth_chart(data["growth"]),
                        weeks=_week_bars(data["git"]["weeks"]) if data["git"] else "",
                        tables="".join(_html_table(*t) for t in _tables(data)))
 
@@ -128,6 +130,30 @@ def _html_table(title, columns, lines):
     body = "".join(row("td", line) for line in lines)
     return (f"<section><h2>{title}</h2><div class=wide><table><thead>{row('th', columns)}</thead>"
             f"<tbody>{body}</tbody></table></div></section>")
+
+
+def _growth_chart(points):
+    """Lines of code over time. Each point shows its numbers when the mouse is near."""
+    points = list({p["date"]: p for p in points}.values())  # the last one of each day
+    days = [datetime.fromisoformat(p["date"]).toordinal() for p in points]
+    if len(points) < 3 or days[0] == days[-1]:
+        return ""
+    most = max(p["code"] for p in points) or 1
+    at = [((d - days[0]) / (days[-1] - days[0]) * 860, 170 - p["code"] / most * 160)
+          for d, p in zip(days, points)]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in at)
+    marks = ""
+    for i, ((x, y), p) in enumerate(zip(at, points)):
+        left = (at[i - 1][0] + x) / 2 if i else 0
+        right = (at[i + 1][0] + x) / 2 if i + 1 < len(at) else 860
+        marks += (f'<g class="point"><rect x="{left:.1f}" width="{right - left:.1f}" height="170"/>'
+                  f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4"/><title>{p["date"]}: {p["code"]:,} '
+                  f'lines in {p["files"]:,} files</title></g>')
+    return (f'<section><h2>Lines of code over time</h2><svg viewBox="-5 0 870 176" role="img" '
+            f'aria-label="From {points[0]["code"]:,} to {points[-1]["code"]:,} lines">'
+            f'<polygon points="0,170 {line} 860,170"/><polyline points="{line}"/>{marks}</svg>'
+            f'<div class="ends"><span>{points[0]["date"]}: {points[0]["code"]:,}</span>'
+            f'<span>{points[-1]["date"]}: {points[-1]["code"]:,}</span></div></section>')
 
 
 def _week_bars(weeks):
@@ -159,6 +185,11 @@ dd {{ margin: 0; font-size: 26px; font-weight: 600; font-variant-numeric: tabula
 .legend b {{ display: inline-block; width: 10px; height: 10px; border-radius: 2px;
   margin-right: 8px }}
 svg {{ width: 100% }} rect {{ fill: var(--bar) }}
+polygon {{ fill: var(--bar); opacity: .12 }} .point rect {{ fill: transparent }}
+polyline {{ fill: none; stroke: var(--bar); stroke-width: 2; stroke-linejoin: round }}
+circle {{ fill: var(--bar); stroke: var(--back); stroke-width: 2; opacity: 0 }}
+.point:hover circle {{ opacity: 1 }}
+.ends {{ display: flex; justify-content: space-between; color: var(--soft) }}
 .wide {{ overflow-x: auto }} table {{ border-collapse: collapse; width: 100% }}
 th {{ text-align: left; font-weight: 500; color: var(--soft) }}
 th, td {{ padding: 7px 16px 7px 0; border-bottom: 1px solid var(--line) }}
@@ -167,7 +198,7 @@ th, td {{ padding: 7px 16px 7px 0; border-bottom: 1px solid var(--line) }}
 <h1>{name}</h1><p>Measured {date}</p>
 <dl>{facts}</dl>
 <div class="strip">{strip}</div><ul class="legend">{legend}</ul>
-{weeks}{tables}
+{growth}{weeks}{tables}
 </html>
 """
 
